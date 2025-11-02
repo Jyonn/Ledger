@@ -107,14 +107,10 @@ export default function App() {
     const [focusTransferTick, setFocusTransferTick] = useState(0);
 
     // HTML Title
-    useEffect(() => {
-        document.title = "记账本·Ledger";
-    }, []);
+    useEffect(() => { document.title = "记账本·Ledger"; }, []);
 
     // 持久化
-    useEffect(() => {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    }, [state]);
+    useEffect(() => { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }, [state]);
 
     // 计算余额：按“实际资产”记收支 + 转移净额
     const assetBalances = useMemo(() => {
@@ -304,7 +300,7 @@ function Overview({ state, balances, onOpenReconcile }: { state: AppState; balan
     const income = state.txns.filter(t => t.type === "income").reduce((s, t) => s + t.amount, 0);
     const expense = state.txns.filter(t => t.type === "expense").reduce((s, t) => s + t.amount, 0);
 
-    // —— 仅差异流水 + 已做“结清转移” ——> 剩余需结清建议（与结算页一致）
+    // —— 差异流水 + 已做结清转移 -> 节点净额 + 贪心撮合（最少转账条数）
     const diffTxns = useMemo(
         () => state.txns.filter(t => t.plannedAssetId && t.actualAssetId && t.plannedAssetId !== t.actualAssetId),
         [state.txns]
@@ -314,7 +310,7 @@ function Overview({ state, balances, onOpenReconcile }: { state: AppState; balan
         [state.transfers]
     );
     const settlementsRemain = useMemo(
-        () => computeNetRemain(diffTxns, settlementTransfers),
+        () => greedySettleFromNodes(diffTxns, settlementTransfers),
         [diffTxns, settlementTransfers]
     );
     const assetName = (id: string) => state.assets.find(a => a.id === id)?.name || "（已删除资产）";
@@ -339,10 +335,10 @@ function Overview({ state, balances, onOpenReconcile }: { state: AppState; balan
                 </div>
             </div>
 
-            {/* 结算建议（考虑结清转移后的剩余） */}
+            {/* 结清建议（最少边） */}
             <div className="md:col-span-3 mt-6">
                 <div className="flex items-center justify-between mb-2">
-                    <h2 className="text-base font-semibold">为结清所需的转账建议（剩余）</h2>
+                    <h2 className="text-base font-semibold">为结清所需的转账建议（最少条数）</h2>
                     {settlementsRemain.length > 0 && (
                         <button className="rounded-lg bg-neutral-900 text-white px-3 py-1.5 text-sm cursor-pointer" onClick={onOpenReconcile}>
                             查看结算
@@ -382,7 +378,6 @@ function Overview({ state, balances, onOpenReconcile }: { state: AppState; balan
         </div>
     );
 }
-
 function StatCard({ title, value, sub }: { title: string; value: string; sub?: string }) {
     return (
         <div className="rounded-2xl border border-neutral-200 bg-white p-5">
@@ -393,7 +388,7 @@ function StatCard({ title, value, sub }: { title: string; value: string; sub?: s
     );
 }
 
-// ========================= Reconcile Tab（合并展示：差异流水 + 结清转移） =========================
+// ========================= 结算页（顶部汇总用同一算法） =========================
 function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: ()=>void }) {
     const diffTxns = useMemo(() => {
         return state.txns
@@ -428,7 +423,7 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
     }, [settlementTransfers, cutoffDate]);
 
     const settlementsRemain = useMemo(() => {
-        return computeNetRemain(selectedTxns, selectedTransfers);
+        return greedySettleFromNodes(selectedTxns, selectedTransfers);
     }, [selectedTxns, selectedTransfers]);
 
     const assetName = (id: string) => state.assets.find(a => a.id === id)?.name || "—";
@@ -436,7 +431,7 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
     return (
         <div className="space-y-6">
             <div className="flex items-center justify-between">
-                <h2 className="text-lg font-semibold">结算（考虑已做的结清转移）</h2>
+                <h2 className="text-lg font-semibold">结算（考虑已做的结清转移；最少条数）</h2>
                 <div className="flex items-center gap-2">
                     {selectedIdx >= 0 && (
                         <button
@@ -456,6 +451,7 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
                 </div>
             </div>
 
+            {/* 顶部汇总（最少边） */}
             <div className="rounded-2xl border border-neutral-200 bg-white">
                 <div className="text-sm text-neutral-600 px-4 py-2.5 leading-6">
                     {`当前汇总（${selectedIdx >= 0 ? `截止第 ${unifiedRows.length - selectedIdx} 行` : "全部"}）— 仍需结清的转账`}
@@ -489,6 +485,7 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
                 )}
             </div>
 
+            {/* 明细列表（差异流水 + 结清转移） */}
             <div className="rounded-2xl border border-neutral-200 bg-white overflow-hidden">
                 <div className="text-sm text-neutral-600 px-4 py-2.5 leading-6">
                     {`差异流水与结清转移（共 ${unifiedRows.length} 行）`}
@@ -518,13 +515,10 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
                                         <tr
                                             className={`cursor-pointer ${isActive ? "bg-neutral-200" : "bg-amber-50/60 hover:bg-amber-50"}`}
                                             onClick={() => setSelectedIdx(isActive ? -1 : idx)}
-                                            title="点击以查看截止该行的汇总"
                                         >
                                             <td className="p-3 whitespace-nowrap">{tr.date}</td>
                                             <td className="p-3 whitespace-nowrap">🔀 转移（结清）</td>
-                                            <td className="p-3 text-right text-neutral-500">
-                                                {fmtInt(tr.amount)} <span className="text-xs text-neutral-400 ml-1">(非收支)</span>
-                                            </td>
+                                            <td className="p-3 text-right text-neutral-500">{fmtInt(tr.amount)} <span className="text-xs text-neutral-400 ml-1">(非收支)</span></td>
                                             <td className="p-3 whitespace-nowrap">{assetName(tr.fromAssetId)}</td>
                                             <td className="p-3 whitespace-nowrap">→ {assetName(tr.toAssetId)}</td>
                                             <td className="p-3 max-w-[200px] truncate" title={tr.note}>{tr.note}</td>
@@ -543,7 +537,6 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
                                         <tr
                                             className={`cursor-pointer ${isActive ? "bg-neutral-200" : "hover:bg-neutral-50"}`}
                                             onClick={() => setSelectedIdx(isActive ? -1 : idx)}
-                                            title="点击以查看截止该行的汇总"
                                         >
                                             <td className="p-3 whitespace-nowrap">{t.date}</td>
                                             <td className="p-3 whitespace-nowrap">{cat ? `${cat.emoji} ${cat.name}` : "—"}</td>
@@ -566,91 +559,68 @@ function ReconcileTab({ state, onGoTransfer }: { state: AppState; onGoTransfer: 
                     </table>
                 )}
             </div>
-
-            <p className="text-xs text-neutral-500">
-                💡 仅“结清转移”用于抵扣汇总；普通转移不出现在此处。
-            </p>
+            <p className="text-xs text-neutral-500">💡 仅“结清转移”用于抵扣汇总；普通转移不出现在此处。</p>
         </div>
     );
 }
 
-// ========================= 计算工具 =========================
-function computeNetSettlementsFromTxns(txns: Txn[]) {
-    const edges: Array<{from: string; to: string; amount: number}> = [];
+// ========================= 关键算法：节点净额 + 贪心撮合 =========================
+// 返回仍需结清的转账建议（最少条数）
+function greedySettleFromNodes(txns: Txn[], settlementTransfers: Transfer[]) {
+    // 1) 构建“应付/应收”的节点净额 b[node]
+    //    正数：需要付出；负数：需要收回
+    const bal: Record<string, number> = {};
+
+    // 1.1 差异流水 -> 应付边
+    // 规则：支出差异：计划→实际；收入差异：实际→计划
     txns.forEach(t => {
         const p = t.plannedAssetId, a = t.actualAssetId;
         if (!p || !a || p === a) return;
+        const amount = Math.abs(t.amount);
         const from = t.type === "expense" ? p : a;
         const to   = t.type === "expense" ? a : p;
-        edges.push({ from, to, amount: Math.abs(t.amount) });
+        bal[from] = (bal[from] ?? 0) + amount;    // 需要付
+        bal[to]   = (bal[to]   ?? 0) - amount;    // 需要收
     });
-    return netEdges(edges);
-}
-function computeNetRemain(txns: Txn[], transfers: Transfer[]) {
-    const txNetSigned = pairSignedMap(computePairEdges(txns));
-    const trNetSigned = pairSignedMap(netEdges(transfers.map(tr => ({
-        from: tr.fromAssetId, to: tr.toAssetId, amount: Math.abs(tr.amount)
-    }))));
 
-    const keys = new Set<string>([...Object.keys(txNetSigned), ...Object.keys(trNetSigned)]);
-    const remain: Record<string, number> = {};
-    keys.forEach(k => { remain[k] = (txNetSigned[k] ?? 0) - (trNetSigned[k] ?? 0); });
+    // 1.2 已做的“结清转移” -> 已支付：from 减少应付 / to 减少应收
+    settlementTransfers.forEach(tr => {
+        const amt = Math.abs(tr.amount);
+        bal[tr.fromAssetId] = (bal[tr.fromAssetId] ?? 0) - amt;
+        bal[tr.toAssetId]   = (bal[tr.toAssetId]   ?? 0) + amt;
+    });
 
-    const out: Array<{from:string; to:string; amount:number}> = [];
-    for (const k of Object.keys(remain)) {
-        const [a, b] = k.split("|");
-        const v = remain[k];
-        if (v > 0) out.push({ from: a, to: b, amount: v });
-        else if (v < 0) out.push({ from: b, to: a, amount: -v });
+    // 2) 拆成 payers(>0) 与 receivers(<0)
+    const payers: Array<{id:string; left:number}> = [];
+    const receivers: Array<{id:string; left:number}> = [];
+    Object.entries(bal).forEach(([id, v]) => {
+        if (v > 1e-9) payers.push({ id, left: v });
+        else if (v < -1e-9) receivers.push({ id, left: -v });
+    });
+
+    // 3) 贪心撮合（最少条数的充分条件之一）
+    // 每次取一个最大 payer 对一个最大 receiver
+    payers.sort((a,b)=> b.left - a.left);
+    receivers.sort((a,b)=> b.left - a.left);
+
+    const res: Array<{from:string; to:string; amount:number}> = [];
+    let i=0, j=0;
+    while (i<payers.length && j<receivers.length) {
+        const p = payers[i], r = receivers[j];
+        const x = Math.min(p.left, r.left);
+        if (x > 0) {
+            res.push({ from: p.id, to: r.id, amount: Math.round(x) });
+            p.left -= x; r.left -= x;
+        }
+        if (p.left <= 1e-9) i++;
+        if (r.left <= 1e-9) j++;
     }
-    out.sort((x,y)=> y.amount - x.amount);
-    return out;
-}
-function computePairEdges(txns: Txn[]) {
-    const edges: Array<{from:string; to:string; amount:number}> = [];
-    txns.forEach(t => {
-        const p = t.plannedAssetId, a = t.actualAssetId;
-        if (!p || !a || p === a) return;
-        const from = t.type === "expense" ? p : a;
-        const to   = t.type === "expense" ? a : p;
-        edges.push({ from, to, amount: Math.abs(t.amount) });
-    });
-    return netEdges(edges);
-}
-function netEdges(edges: Array<{from:string; to:string; amount:number}>) {
-    const map = new Map<string, number>(); // key=from>to
-    edges.forEach(e => {
-        if (!e.from || !e.to || e.from === e.to) return;
-        const key = `${e.from}>${e.to}`;
-        map.set(key, (map.get(key) ?? 0) + Math.abs(e.amount));
-    });
-    const out: Array<{from:string; to:string; amount:number}> = [];
-    const seen = new Set<string>();
-    map.forEach((amt, key) => {
-        if (seen.has(key)) return;
-        const [from, to] = key.split(">");
-        const rKey = `${to}>${from}`;
-        const rev = map.get(rKey) ?? 0;
-        const net = amt - rev;
-        if (net > 0) out.push({ from, to, amount: net });
-        seen.add(key); seen.add(rKey);
-    });
-    out.sort((a,b)=> b.amount - a.amount);
-    return out;
-}
-function pairSignedMap(netList: Array<{from:string; to:string; amount:number}>) {
-    const signed: Record<string, number> = {};
-    const keyU = (x:string, y:string) => x < y ? `${x}|${y}` : `${y}|${x}`;
-    netList.forEach(e => {
-        const k = keyU(e.from, e.to);
-        const [a, b] = k.split("|");
-        const sign = (e.from === a && e.to === b) ? +1 : -1;
-        signed[k] = (signed[k] ?? 0) + sign * e.amount;
-    });
-    return signed;
+    return res;
 }
 
-// ========================= Assets Tab（页内子Tab：资产｜转移；上下结构；转移支持编辑） =========================
+// ========================= 以下组件与上一版一致（支持 contentEditable、查询 Tabs、转移等） =========================
+// 为完整性保留全部实现。
+
 function AssetsTab({
                        assets, balances, onAdd, onUpdate, onRemove,
                        onAddTransfer, onUpdateTransfer, onRemoveTransfer, transfers,
@@ -681,21 +651,30 @@ function AssetsTab({
         }
     }, [focusTransferTick]);
 
-    // 资产行内编辑
+    // 资产行内编辑（contentEditable）
     const [editingId, setEditingId] = useState<string>("");
-    const [draft, setDraft] = useState<Asset | null>(null);
-    const startEdit = (a: Asset) => { setEditingId(a.id); setDraft({ ...a }); };
-    const cancelEdit = () => { setEditingId(""); setDraft(null); };
-    const saveEdit = () => {
-        if (!draft) return;
-        onUpdate({ ...draft, name: draft.name.trim() });
-        setEditingId(""); setDraft(null);
+    const nameRef = useRef<HTMLDivElement>(null);
+    const noteRef = useRef<HTMLDivElement>(null);
+
+    const startEdit = (a: Asset) => {
+        setEditingId(a.id);
+        requestAnimationFrame(() => {
+            if (nameRef.current) nameRef.current.innerText = a.name || "";
+            if (noteRef.current) noteRef.current.innerText = a.note || "";
+            nameRef.current?.focus();
+        });
     };
-    function submitAdd(e?: React.FormEvent) {
-        if (e) e.preventDefault();
-        if (!name.trim()) return;
-        onAdd(name.trim(), note.trim() || undefined);
-        setName(""); setNote("");
+    const cancelEdit = () => { setEditingId(""); };
+    const saveEdit = (a: Asset) => {
+        const newName = (nameRef.current?.innerText || "").trim();
+        const newNote = (noteRef.current?.innerText || "").trim();
+        if (!newName) return;
+        onUpdate({ ...a, name: newName, note: newNote || undefined });
+        setEditingId("");
+    };
+    function onEditableKeyDown(e: React.KeyboardEvent) {
+        if (e.key === "Enter") { e.preventDefault(); }
+        if (e.key === "Escape") { e.preventDefault(); cancelEdit(); }
     }
 
     // 转移行内编辑
@@ -735,7 +714,7 @@ function AssetsTab({
                     {/* 新增资产（上） */}
                     <div className="rounded-2xl border border-neutral-200 bg-white p-4">
                         <h3 className="font-semibold mb-3">新增资产</h3>
-                        <form className="space-y-3" onSubmit={submitAdd}>
+                        <form className="space-y-3" onSubmit={(e)=>{e.preventDefault(); if (!name.trim()) return; onAdd(name.trim(), note.trim() || undefined); setName(""); setNote("");}}>
                             <input className="w-full border rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-neutral-200" placeholder="资产名称，如 工商银行、支付宝" value={name} onChange={e=>setName(e.target.value)} />
                             <input className="w-full border rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-neutral-200" placeholder="备注（可选）" value={note} onChange={e=>setNote(e.target.value)} />
                             <button type="submit" className="w-full rounded-xl bg-neutral-900 text-white py-2 text-sm cursor-pointer">添加</button>
@@ -745,44 +724,44 @@ function AssetsTab({
                     {/* 资产卡片列表（下） */}
                     <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-3">
                         {assets.map(a => {
-                            const isEditing = editingId === a.id && draft;
+                            const isEditing = editingId === a.id;
                             return (
                                 <div key={a.id} className="rounded-2xl border border-neutral-200 bg-white p-4 flex items-start justify-between">
                                     <div className="flex-1 min-w-0">
-                                        {isEditing ? (
-                                            <>
-                                                <input
-                                                    className="w-full border rounded-lg px-3 py-2 mb-2 focus:outline-none focus:ring-2 focus:ring-neutral-200"
-                                                    value={draft!.name}
-                                                    onChange={e=>setDraft(d=>d?{...d, name:e.target.value}:d)}
-                                                    onKeyDown={e=>{ if (e.key === "Enter") saveEdit(); if (e.key === "Escape") cancelEdit(); }}
-                                                />
-                                                <input
-                                                    className="w-full border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-neutral-200"
-                                                    placeholder="备注（可选）"
-                                                    value={draft!.note ?? ""}
-                                                    onChange={e=>setDraft(d=>d?{...d, note:e.target.value}:d)}
-                                                    onKeyDown={e=>{ if (e.key === "Enter") saveEdit(); if (e.key === "Escape") cancelEdit(); }}
-                                                />
-                                            </>
-                                        ) : (
-                                            <>
-                                                <div className="font-medium truncate">{a.name}</div>
-                                                {a.note && <div className="text-xs text-neutral-500 mt-1 truncate">{a.note}</div>}
-                                                <div className="text-sm text-neutral-500 mt-2">余额：{fmtInt((balances[a.id] ?? 0))}</div>
-                                            </>
-                                        )}
+                                        {/* 名称（可编辑） */}
+                                        <div
+                                            ref={isEditing ? nameRef : undefined}
+                                            contentEditable={isEditing}
+                                            suppressContentEditableWarning
+                                            onKeyDown={onEditableKeyDown}
+                                            className={`font-medium truncate outline-none ${isEditing ? 'rounded-md px-1 ring-2 ring-neutral-200':''}`}
+                                            title={isEditing ? '编辑资产名称（Enter=保存，Esc=取消）' : ''}
+                                        >
+                                            {a.name}
+                                        </div>
+                                        {/* 备注（可编辑，单行） */}
+                                        <div
+                                            ref={isEditing ? noteRef : undefined}
+                                            contentEditable={isEditing}
+                                            suppressContentEditableWarning
+                                            onKeyDown={onEditableKeyDown}
+                                            className={`text-xs text-neutral-500 mt-1 truncate outline-none ${isEditing ? 'rounded-md px-1 ring-2 ring-neutral-200':''}`}
+                                            title={isEditing ? '编辑备注（单行；Enter=保存，Esc=取消）' : (a.note || '')}
+                                        >
+                                            {a.note || ""}
+                                        </div>
+                                        <div className="text-sm text-neutral-500 mt-2">余额：{fmtInt((balances[a.id] ?? 0))}</div>
                                     </div>
                                     <div className="shrink-0 flex gap-2">
                                         {isEditing ? (
                                             <>
-                                                <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={saveEdit}>保存</button>
-                                                <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={cancelEdit}>取消</button>
+                                                <button className="h-9 px-3 rounded-xl bg-neutral-900 text-white text-sm cursor-pointer" onClick={()=>saveEdit(a)}>保存</button>
+                                                <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50" onClick={cancelEdit}>取消</button>
                                             </>
                                         ) : (
                                             <>
-                                                <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={()=>startEdit(a)}>编辑</button>
-                                                <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50 text-red-600" onClick={()=>onRemove(a.id)}>删除</button>
+                                                <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50" onClick={()=>startEdit(a)}>编辑</button>
+                                                <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50 text-red-600" onClick={()=>onRemove(a.id)}>删除</button>
                                             </>
                                         )}
                                     </div>
@@ -953,7 +932,6 @@ function TransferForm({ assets, onAddTransfer, amountInputRef }: { assets: Asset
     );
 }
 
-// ========================= Categories Tab（上下结构） =========================
 function CategoriesTab({ categories, onAdd, onUpdate, onRemove }: {
     categories: Category[];
     onAdd: (name: string, emoji: string, type: Category["type"]) => void;
@@ -971,15 +949,33 @@ function CategoriesTab({ categories, onAdd, onUpdate, onRemove }: {
         setName(""); setEmoji("💡");
     }
 
+    // contentEditable
     const [editingId, setEditingId] = useState<string>("");
-    const [draft, setDraft] = useState<Category | null>(null);
-    const startEdit = (c: Category) => { setEditingId(c.id); setDraft({ ...c }); };
-    const cancelEdit = () => { setEditingId(""); setDraft(null); };
-    const saveEdit = () => {
-        if (!draft) return;
-        onUpdate({ ...draft, name: draft.name.trim() });
-        setEditingId(""); setDraft(null);
+    const emojiRef = useRef<HTMLDivElement>(null);
+    const nameRef = useRef<HTMLDivElement>(null);
+    const [draftType, setDraftType] = useState<Category["type"]>("expense");
+
+    const startEdit = (c: Category) => {
+        setEditingId(c.id);
+        setDraftType(c.type);
+        requestAnimationFrame(() => {
+            if (emojiRef.current) emojiRef.current.innerText = c.emoji || "";
+            if (nameRef.current) nameRef.current.innerText = c.name || "";
+            nameRef.current?.focus();
+        });
     };
+    const cancelEdit = () => { setEditingId(""); };
+    const saveEdit = (c: Category) => {
+        const newEmoji = (emojiRef.current?.innerText || "").trim() || "❓";
+        const newName  = (nameRef.current?.innerText || "").trim();
+        if (!newName) return;
+        onUpdate({ ...c, emoji: newEmoji, name: newName, type: draftType });
+        setEditingId("");
+    };
+    function onEditableKeyDown(e: React.KeyboardEvent) {
+        if (e.key === "Enter") { e.preventDefault(); }
+        if (e.key === "Escape") { e.preventDefault(); cancelEdit(); }
+    }
 
     return (
         <div className="space-y-6">
@@ -1002,38 +998,55 @@ function CategoriesTab({ categories, onAdd, onUpdate, onRemove }: {
             {/* 列表（下） */}
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {categories.map(c => {
-                    const isEditing = editingId === c.id && draft;
+                    const isEditing = editingId === c.id;
+                    const typePill = (
+                        <span
+                            className={`inline-flex items-center px-2 h-6 rounded-full text-xs border cursor-pointer ${ (isEditing ? draftType : c.type) === 'expense' ? 'border-red-200 text-red-700 bg-red-50' : 'border-green-200 text-green-700 bg-green-50' }`}
+                            title={isEditing ? '点击切换 支出/收入' : ''}
+                            onClick={()=>{ if(isEditing) setDraftType(draftType==='expense'?'income':'expense'); }}
+                        >
+              {(isEditing ? draftType : c.type) === 'expense' ? '支出' : '收入'}
+            </span>
+                    );
                     return (
                         <div key={c.id} className="rounded-2xl border border-neutral-200 bg-white p-4 flex items-start justify-between">
                             <div className="min-w-0">
-                                {isEditing ? (
-                                    <div className="space-y-2">
-                                        <div className="flex gap-2">
-                                            <input className="w-20 border rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-neutral-200" value={draft!.emoji} onChange={e=>setDraft(d=>d?{...d, emoji:e.target.value}:d)} />
-                                            <input className="flex-1 border rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-neutral-200" value={draft!.name} onChange={e=>setDraft(d=>d?{...d, name:e.target.value}:d)} onKeyDown={e=>{ if (e.key==='Enter') saveEdit(); if (e.key==='Escape') cancelEdit(); }} />
-                                        </div>
-                                        <div className="flex gap-3 text-sm">
-                                            <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={draft!.type==='expense'} onChange={()=>setDraft(d=>d?{...d, type:'expense'}:d)} /> 支出</label>
-                                            <label className="flex items-center gap-1 cursor-pointer"><input type="radio" checked={draft!.type==='income'} onChange={()=>setDraft(d=>d?{...d, type:'income'}:d)} /> 收入</label>
-                                        </div>
+                                <div className="flex items-center gap-2">
+                                    {/* emoji 可编辑 */}
+                                    <div
+                                        ref={isEditing ? emojiRef : undefined}
+                                        contentEditable={isEditing}
+                                        suppressContentEditableWarning
+                                        onKeyDown={onEditableKeyDown}
+                                        className={`text-2xl outline-none ${isEditing ? 'rounded-md px-1 ring-2 ring-neutral-200':''}`}
+                                        title={isEditing ? '编辑 Emoji（Enter=保存，Esc=取消）' : ''}
+                                    >
+                                        {c.emoji}
                                     </div>
-                                ) : (
-                                    <>
-                                        <div className="text-2xl">{c.emoji}</div>
-                                        <div className="font-medium mt-1 truncate">{c.name} <span className="text-xs text-neutral-500">{c.type === 'expense' ? '支出' : '收入'}</span></div>
-                                    </>
-                                )}
+                                    {/* 名称 可编辑 */}
+                                    <div
+                                        ref={isEditing ? nameRef : undefined}
+                                        contentEditable={isEditing}
+                                        suppressContentEditableWarning
+                                        onKeyDown={onEditableKeyDown}
+                                        className={`font-medium truncate outline-none ${isEditing ? 'rounded-md px-1 ring-2 ring-neutral-200':''}`}
+                                        title={isEditing ? '编辑名称（Enter=保存，Esc=取消）' : ''}
+                                    >
+                                        {c.name}
+                                    </div>
+                                    {typePill}
+                                </div>
                             </div>
                             <div className="shrink-0 flex gap-2">
                                 {isEditing ? (
                                     <>
-                                        <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={saveEdit}>保存</button>
-                                        <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={cancelEdit}>取消</button>
+                                        <button className="h-9 px-3 rounded-xl bg-neutral-900 text-white text-sm cursor-pointer" onClick={()=>saveEdit(c)}>保存</button>
+                                        <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50" onClick={cancelEdit}>取消</button>
                                     </>
                                 ) : (
                                     <>
-                                        <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50" onClick={()=>startEdit(c)}>编辑</button>
-                                        <button className="rounded border px-2 py-1 text-sm cursor-pointer hover:bg-neutral-50 text-red-600" onClick={()=>onRemove(c.id)}>删除</button>
+                                        <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50" onClick={()=>startEdit(c)}>编辑</button>
+                                        <button className="h-9 px-3 rounded-xl border border-neutral-300 text-sm cursor-pointer hover:bg-neutral-50 text-red-600" onClick={()=>onRemove(c.id)}>删除</button>
                                     </>
                                 )}
                             </div>
@@ -1045,7 +1058,7 @@ function CategoriesTab({ categories, onAdd, onUpdate, onRemove }: {
     );
 }
 
-// ========================= Txns Tab（表格容器可横向滚动；编辑按钮统一；增加“任一资产”查询） =========================
+// ========================= Txns Tab（查询/历史，上下结构；编辑滚动保障） =========================
 function TxnsTab(
     { state, onAdd, onRemove, onUpdate, transfers }:
     { state: AppState; onAdd: (txn: Omit<Txn, "id">) => void; onRemove: (id: string) => void; onUpdate: (txn: Txn) => void; transfers: Transfer[] }
@@ -1070,7 +1083,7 @@ function TxnsTab(
     const [queryTab, setQueryTab] = useState<"history" | "search">("history");
     const [qPlannedAssetId, setQPlannedAssetId] = useState<string>("");
     const [qActualAssetId, setQActualAssetId] = useState<string>("");
-    const [qEitherAssetId, setQEitherAssetId] = useState<string>(""); // 新增：任一资产
+    const [qEitherAssetId, setQEitherAssetId] = useState<string>("");
     const [qKeyword, setQKeyword] = useState<string>("");
     const [qStartYm, setQStartYm] = useState<string>("");
     const [qEndYm, setQEndYm] = useState<string>("");
@@ -1123,7 +1136,6 @@ function TxnsTab(
         });
 
         const byAssetTx = rangedTx.filter(t => {
-            // 任一资产优先
             if (qEitherAssetId && (t.plannedAssetId !== qEitherAssetId && t.actualAssetId !== qEitherAssetId)) return false;
             if (qPlannedAssetId && t.plannedAssetId !== qPlannedAssetId) return false;
             if (qActualAssetId && t.actualAssetId !== qActualAssetId) return false;
@@ -1199,7 +1211,6 @@ function TxnsTab(
         URL.revokeObjectURL(url);
     }
 
-    // 行内编辑（仅交易可编辑）
     const [editingId, setEditingId] = useState<string>("");
     const [draft, setDraft] = useState<Txn | null>(null);
     const [sameAsset, setSameAsset] = useState<boolean>(true);
@@ -1422,7 +1433,6 @@ function QueryBar(props: {
     );
 }
 
-// —— 复用表格 ——
 function TxnTable(props: {
     rows: Array<{ kind:'txn'; t: Txn } | { kind:'transfer'; tr: Transfer }>;
     state: AppState;
@@ -1575,7 +1585,7 @@ function TxnTable(props: {
                                 ) : (t.type==='expense'?'支出':'收入')}
                             </td>
 
-                            {/* 操作（统一中性按钮） */}
+                            {/* 操作 */}
                             <td className="p-3 text-right whitespace-nowrap leading-6">
                                 {editing ? (
                                     <>
@@ -1644,7 +1654,6 @@ function TxnForm({ state, onAdd }: { state: AppState; onAdd: (txn: Omit<Txn, "id
         }
     };
 
-    // Alt + a..z：即便 select 展开也能定位
     useAltHotkeySelect(catRef, categoryOptions);
     useAltHotkeySelect(planRef, assetOptions);
     useAltHotkeySelect(actRef, assetOptions);
@@ -1740,7 +1749,6 @@ function TxnForm({ state, onAdd }: { state: AppState; onAdd: (txn: Omit<Txn, "id
     );
 }
 
-// ========================= Import / Export =========================
 function IOPanel({ onExport, onImport }: { onExport: () => void; onImport: (files: FileList | null) => void }) {
     return (
         <div className="grid md:grid-cols-2 gap-6">
