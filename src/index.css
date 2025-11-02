@@ -1,0 +1,4 @@
+@import "tailwindcss";
+
+/* 你可以按需追加一些全局微调，比如字体或滚动条 */
+html, body, #root { height: 100%; }
