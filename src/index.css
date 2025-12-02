@@ -2,3 +2,27 @@
 
 /* 你可以按需追加一些全局微调，比如字体或滚动条 */
 html, body, #root { height: 100%; }
+
+/* Tailwind v4: 在 index.css 中按需导入 */
+@import "tailwindcss";
+
+/* 自定义微调（统一交互细节） */
+button {
+    cursor: pointer;
+}
+
+/* 去除所有列表顶部“黑线”感觉：表格分割线我们统一在组件里用 neutral-100 的细线 */
+table thead {
+    border-top: none !important;
+}
+
+/* contentEditable 聚焦时的观感稍柔和 */
+[contenteditable="true"]:focus {
+    outline: none;
+}
+
+/* 让表格在窄屏时横向滚动时更好看一点 */
+table {
+    border-collapse: separate;
+    border-spacing: 0;
+}
